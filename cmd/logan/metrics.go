@@ -2,16 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"logan/internal/batch"
 	"logan/internal/metrics"
-	"logan/internal/parser"
 	"logan/internal/storage"
 )
 
@@ -19,107 +21,144 @@ func init() {
 	rootCmd.AddCommand(newMetricsCmd())
 }
 
-// newMetricsCmd создаёт подкоманду "logan metrics <путь_к_файлу>".
+// newMetricsCmd создаёт подкоманду "logan metrics".
 func newMetricsCmd() *cobra.Command {
 	var (
 		save   bool
 		dbPath string
+		dir    string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "metrics <путь_к_файлу>",
-		Short: "Посчитать сводные метрики полёта",
+		Use:   "metrics [путь_к_файлу]",
+		Short: "Посчитать сводные метрики полёта или папки",
 		Long: "Читает CSV-лог (time, altitude, speed, voltage) или бинарный ULog PX4\n" +
 			"и печатает длительность полёта, максимальную высоту,\n" +
 			"максимальную и среднюю скорость, минимальное напряжение.\n" +
-			"Формат определяется автоматически по содержимому файла.",
-		Args: cobra.ExactArgs(1),
+			"Формат файла определяется автоматически.\n\n" +
+			"С флагом --dir рекурсивно обрабатывает все .ulg и .csv в папке\n" +
+			"параллельно, но не более чем в runtime.NumCPU() горутин.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runMetrics(cmd, args[0], save, dbPath)
+			switch {
+			case dir != "" && len(args) > 0:
+				return errors.New("укажите либо файл, либо --dir, но не оба")
+			case dir == "" && len(args) == 0:
+				return errors.New("укажите путь к файлу или --dir")
+			case dir != "":
+				return runBatchMetrics(cmd, dir, save, dbPath)
+			default:
+				return runMetrics(cmd, args[0], save, dbPath)
+			}
 		},
 	}
 
 	cmd.Flags().BoolVar(&save, "save", false, "сохранить сводку в базу SQLite")
 	cmd.Flags().StringVar(&dbPath, "db", defaultDBPath, "путь к базе SQLite (используется с --save)")
+	cmd.Flags().StringVar(&dir, "dir", "", "рекурсивно обработать все .ulg и .csv в папке")
 
 	return cmd
 }
 
-// runMetrics считает сводку и печатает её таблицей.
+// runMetrics считает сводку одного файла и печатает её таблицей.
 func runMetrics(cmd *cobra.Command, path string, save bool, dbPath string) error {
-	summary, notes, err := calculateSummary(path)
+	fileSummary, err := batch.SummarizeFile(path)
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Сводка по файлу: %s\n\n", path)
-	printMetricsTable(cmd, summary)
-	for _, note := range notes {
-		fmt.Fprintf(cmd.OutOrStdout(), "\nВнимание: %s.\n", note)
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Сводка по файлу: %s\n\n", path)
+	printMetricsTable(cmd, fileSummary.Summary)
+	for _, note := range fileSummary.Notes {
+		fmt.Fprintf(out, "\nВнимание: %s.\n", note)
 	}
 
 	if save {
-		return saveSummary(cmd, path, dbPath, summary)
+		return saveSummary(cmd, path, dbPath, fileSummary.Summary)
 	}
 
 	return nil
 }
 
-// calculateSummary определяет формат файла и считает метрики:
-// ULog разбирается декодером, CSV — простым парсером.
-func calculateSummary(path string) (metrics.Summary, []string, error) {
-	isULog, err := detectULog(path)
+// runBatchMetrics обрабатывает папку пулом горутин.
+func runBatchMetrics(cmd *cobra.Command, dir string, save bool, dbPath string) error {
+	workers := runtime.NumCPU()
+	opts := batch.Options{Dir: dir, Workers: workers}
+
+	var store *storage.Store
+	if save {
+		s, err := storage.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+
+		store = s
+		opts.Save = func(ctx context.Context, path string, summary metrics.Summary) error {
+			_, err := saveFlight(ctx, store, path, summary)
+			return err
+		}
+	}
+
+	report, err := batch.Run(commandContext(cmd), opts)
 	if err != nil {
-		return metrics.Summary{}, nil, err
+		return err
 	}
 
-	if isULog {
-		return calculateULogSummary(path)
-	}
-
-	records, err := loadRecords(path)
-	if err != nil {
-		return metrics.Summary{}, nil, err
-	}
-
-	summary, err := metrics.Calculate(records)
-	if err != nil {
-		return metrics.Summary{}, nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	return summary, nil, nil
+	printBatchReport(cmd, dir, report, save, dbPath, workers)
+	return nil
 }
 
-// calculateULogSummary декодирует ULog-файл и считает метрики по всем 'D'.
-func calculateULogSummary(path string) (metrics.Summary, []string, error) {
-	f, err := openLogFile(path)
-	if err != nil {
-		return metrics.Summary{}, nil, err
+// commandContext возвращает контекст команды, подставляя фон при отсутствии.
+func commandContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
 	}
-	defer f.Close()
-
-	data, err := parser.NewULogData(f)
-	if err != nil {
-		return metrics.Summary{}, nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	summary, err := metrics.CalculateULogMetrics(data)
-	if err != nil {
-		return metrics.Summary{}, nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	var notes []string
-	if data.Truncated() {
-		notes = append(notes, "файл обрывается на середине сообщения")
-	}
-	if problems := data.Problems(); problems > 0 {
-		notes = append(notes, fmt.Sprintf("проблем при декодировании: %d", problems))
-	}
-
-	return summary, notes, nil
+	return context.Background()
 }
 
-// saveSummary сохраняет сводку в базу SQLite.
+// printBatchReport печатает результаты по файлам и общую сводку.
+func printBatchReport(cmd *cobra.Command, dir string, report batch.Report, save bool, dbPath string, workers int) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Пакетная обработка: %s\n", dir)
+	fmt.Fprintf(out, "Воркеров: %d, найдено файлов: %d\n", workers, report.Total)
+
+	if report.Total == 0 {
+		fmt.Fprintln(out, "\nВ папке нет файлов .ulg или .csv.")
+		return
+	}
+
+	fmt.Fprintln(out)
+	for _, result := range report.Results {
+		name := result.Path
+		if rel, err := filepath.Rel(dir, result.Path); err == nil {
+			name = rel
+		}
+
+		if result.Err != nil {
+			// В ошибке SummarizeFile уже есть полный путь: заменяем его
+			// на относительный, чтобы строка не дублировала каталог.
+			message := strings.ReplaceAll(result.Err.Error(), result.Path, name)
+			fmt.Fprintf(out, "  [err]  %-42s %s\n", name, message)
+			continue
+		}
+
+		fmt.Fprintf(out, "  [ok]   %-42s %s, высота %s, скорость %s\n",
+			name,
+			formatDuration(result.Summary.Duration),
+			fmt.Sprintf("%.2f м", result.Summary.MaxAltitude),
+			fmt.Sprintf("%.2f м/с", result.Summary.MaxSpeed),
+		)
+	}
+
+	fmt.Fprintf(out, "\nУспешно: %d\nС ошибками: %d\n", report.Succeeded, report.Failed)
+	if save {
+		fmt.Fprintf(out, "Сохранено в БД: %d (%s)\n", report.Saved, dbPath)
+	}
+}
+
+// saveSummary сохраняет сводку одного файла в базу SQLite.
 func saveSummary(cmd *cobra.Command, path string, dbPath string, summary metrics.Summary) error {
 	store, err := storage.Open(dbPath)
 	if err != nil {
@@ -127,9 +166,21 @@ func saveSummary(cmd *cobra.Command, path string, dbPath string, summary metrics
 	}
 	defer store.Close()
 
-	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(commandContext(cmd), 30*time.Second)
 	defer cancel()
 
+	id, err := saveFlight(ctx, store, path, summary)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(cmd.OutOrStdout(), "\nСводка сохранена в %s (id=%d).\n", dbPath, id)
+	return nil
+}
+
+// saveFlight записывает полёт и точки графика в БД.
+// Вызывается либо из saveSummary, либо из пакетного режима под мьютексом.
+func saveFlight(ctx context.Context, store *storage.Store, path string, summary metrics.Summary) (int64, error) {
 	flight := storage.Flight{
 		FileName:    filepath.Base(path),
 		Date:        summary.Start,
@@ -148,13 +199,7 @@ func saveSummary(cmd *cobra.Command, path string, dbPath string, summary metrics
 		})
 	}
 
-	id, err := store.SaveFlightWithSamples(ctx, flight, samples)
-	if err != nil {
-		return err
-	}
-
-	fmt.Fprintf(cmd.OutOrStdout(), "\nСводка сохранена в %s (id=%d).\n", dbPath, id)
-	return nil
+	return store.SaveFlightWithSamples(ctx, flight, samples)
 }
 
 // printMetricsTable рисует сводку в виде таблицы с рамкой.

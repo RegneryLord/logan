@@ -31,17 +31,6 @@ func openLogFile(path string) (*os.File, error) {
 	return f, nil
 }
 
-// detectULog сообщает, начинается ли файл с сигнатуры ULog.
-func detectULog(path string) (bool, error) {
-	f, err := openLogFile(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-
-	return parser.DetectULog(f)
-}
-
 // loadRecords открывает файл и разбирает его как CSV-лог.
 func loadRecords(path string) ([]parser.Record, error) {
 	f, err := openLogFile(path)

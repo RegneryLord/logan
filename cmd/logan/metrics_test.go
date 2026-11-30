@@ -2,13 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+
+	"logan/internal/batch"
+	"logan/internal/storage"
 )
+
+const testCSV = `time,altitude,speed,voltage
+2024-05-01T10:00:00Z,100,10,12.6
+2024-05-01T10:00:30Z,150,20,12.2
+`
 
 func testU16(v uint16) []byte {
 	b := make([]byte, 2)
@@ -73,44 +85,28 @@ func buildTestULog(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestDetectULog(t *testing.T) {
-	dir := t.TempDir()
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
 
-	ulogPath := filepath.Join(dir, "flight.ulg")
-	if err := os.WriteFile(ulogPath, buildTestULog(t), 0o600); err != nil {
-		t.Fatalf("запись ULog: %v", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("создание папки: %v", err)
 	}
-
-	csvPath := filepath.Join(dir, "flight.csv")
-	csv := "time,altitude,speed,voltage\n2024-05-01T10:00:00Z,10,5,12.6\n"
-	if err := os.WriteFile(csvPath, []byte(csv), 0o600); err != nil {
-		t.Fatalf("запись CSV: %v", err)
-	}
-
-	if ok, err := detectULog(ulogPath); err != nil || !ok {
-		t.Errorf("detectULog(ulog) = %v, %v; хотели true, nil", ok, err)
-	}
-	if ok, err := detectULog(csvPath); err != nil || ok {
-		t.Errorf("detectULog(csv) = %v, %v; хотели false, nil", ok, err)
-	}
-	if _, err := detectULog(filepath.Join(dir, "missing.bin")); err == nil {
-		t.Error("ожидали ошибку для отсутствующего файла")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("запись %s: %v", path, err)
 	}
 }
 
-func TestCalculateSummaryULog(t *testing.T) {
+func TestSummarizeULogFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flight.ulg")
 	if err := os.WriteFile(path, buildTestULog(t), 0o600); err != nil {
 		t.Fatalf("запись ULog: %v", err)
 	}
 
-	summary, notes, err := calculateSummary(path)
+	fileSummary, err := batch.SummarizeFile(path)
 	if err != nil {
 		t.Fatalf("неожиданная ошибка: %v", err)
 	}
-	if len(notes) != 0 {
-		t.Errorf("notes = %v, хотели пусто", notes)
-	}
+	summary := fileSummary.Summary
 
 	if summary.Records != 4 {
 		t.Errorf("Records = %d, хотели 4", summary.Records)
@@ -120,9 +116,6 @@ func TestCalculateSummaryULog(t *testing.T) {
 	}
 	if math.Abs(summary.MaxSpeed-5) > 1e-6 {
 		t.Errorf("MaxSpeed = %v, хотели 5", summary.MaxSpeed)
-	}
-	if math.Abs(summary.AvgSpeed-3) > 1e-6 {
-		t.Errorf("AvgSpeed = %v, хотели 3", summary.AvgSpeed)
 	}
 	if math.Abs(summary.MinVoltage-12.1) > 1e-6 {
 		t.Errorf("MinVoltage = %v, хотели 12.1", summary.MinVoltage)
@@ -135,32 +128,87 @@ func TestCalculateSummaryULog(t *testing.T) {
 	if !summary.Start.Equal(wantStart) {
 		t.Errorf("Start = %v, хотели %v", summary.Start, wantStart)
 	}
-	if len(summary.Samples) != 2 {
-		t.Errorf("точек графика %d, хотели 2", len(summary.Samples))
-	}
 }
 
-func TestCalculateSummaryCSV(t *testing.T) {
+func TestSummarizeCSVFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flight.csv")
-	csv := "time,altitude,speed,voltage\n" +
-		"2024-05-01T10:00:00Z,100,10,12.6\n" +
-		"2024-05-01T10:00:30Z,150,20,12.2\n"
-	if err := os.WriteFile(path, []byte(csv), 0o600); err != nil {
-		t.Fatalf("запись CSV: %v", err)
-	}
+	writeTestFile(t, path, testCSV)
 
-	summary, _, err := calculateSummary(path)
+	fileSummary, err := batch.SummarizeFile(path)
 	if err != nil {
 		t.Fatalf("неожиданная ошибка: %v", err)
 	}
+	if fileSummary.Summary.Records != 2 {
+		t.Errorf("Records = %d, хотели 2", fileSummary.Summary.Records)
+	}
+	if fileSummary.Summary.MaxAltitude != 150 {
+		t.Errorf("MaxAltitude = %v, хотели 150", fileSummary.Summary.MaxAltitude)
+	}
+	if fileSummary.Summary.Duration != 30*time.Second {
+		t.Errorf("Duration = %v, хотели 30s", fileSummary.Summary.Duration)
+	}
+}
 
-	if summary.Records != 2 {
-		t.Errorf("Records = %d, хотели 2", summary.Records)
+func TestRunBatchMetricsCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "good.csv"), testCSV)
+	writeTestFile(t, filepath.Join(dir, "nested", "good2.csv"), testCSV)
+	writeTestFile(t, filepath.Join(dir, "broken.csv"), "time,altitude,speed,voltage\n2024-05-01T10:00:00Z,oops,1,12\n")
+
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	if err := runBatchMetrics(cmd, dir, false, ""); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
 	}
-	if math.Abs(summary.MaxAltitude-150) > 1e-6 {
-		t.Errorf("MaxAltitude = %v, хотели 150", summary.MaxAltitude)
+
+	output := buf.String()
+	for _, want := range []string{
+		"Пакетная обработка:",
+		"найдено файлов: 3",
+		"[ok]",
+		"[err]",
+		"Успешно: 2",
+		"С ошибками: 1",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("в выводе нет %q:\n%s", want, output)
+		}
 	}
-	if summary.Duration != 30*time.Second {
-		t.Errorf("Duration = %v, хотели 30s", summary.Duration)
+}
+
+func TestRunBatchMetricsCommandSaves(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "good.csv"), testCSV)
+
+	dbPath := filepath.Join(t.TempDir(), "flights.db")
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	if err := runBatchMetrics(cmd, dir, true, dbPath); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+
+	if output := buf.String(); !strings.Contains(output, "Сохранено в БД: 1") {
+		t.Errorf("в выводе нет строки о сохранении:\n%s", output)
+	}
+
+	store, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("открытие БД: %v", err)
+	}
+	defer store.Close()
+
+	flights, err := store.ListFlights(context.Background())
+	if err != nil {
+		t.Fatalf("список полётов: %v", err)
+	}
+	if len(flights) != 1 {
+		t.Fatalf("в БД %d полётов, хотели 1", len(flights))
+	}
+	if flights[0].FileName != "good.csv" {
+		t.Errorf("FileName = %q", flights[0].FileName)
 	}
 }

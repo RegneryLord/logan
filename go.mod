@@ -4,6 +4,7 @@ go 1.24.5
 
 require (
 	github.com/spf13/cobra v1.8.1
+	golang.org/x/sync v0.10.0
 	modernc.org/sqlite v1.34.5
 )
 
