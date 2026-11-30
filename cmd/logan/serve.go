@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,6 +28,7 @@ func init() {
 // newServeCmd создаёт подкоманду "logan serve".
 func newServeCmd() *cobra.Command {
 	var (
+		host   string
 		port   int
 		dbPath string
 	)
@@ -37,10 +40,11 @@ func newServeCmd() *cobra.Command {
 			"из базы SQLite. Остановка — Ctrl+C.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runServe(cmd, dbPath, port)
+			return runServe(cmd, dbPath, host, port)
 		},
 	}
 
+	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "адрес прослушивания (0.0.0.0 — все интерфейсы)")
 	cmd.Flags().IntVar(&port, "port", 8080, "порт HTTP-сервера")
 	cmd.Flags().StringVar(&dbPath, "db", defaultDBPath, "путь к файлу базы SQLite")
 
@@ -48,9 +52,12 @@ func newServeCmd() *cobra.Command {
 }
 
 // runServe открывает базу, собирает веб-сервер и работает до Ctrl+C.
-func runServe(cmd *cobra.Command, dbPath string, port int) error {
+func runServe(cmd *cobra.Command, dbPath string, host string, port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("недопустимый порт: %d", port)
+	}
+	if host == "" {
+		host = "127.0.0.1"
 	}
 
 	store, err := storage.Open(dbPath)
@@ -66,7 +73,7 @@ func runServe(cmd *cobra.Command, dbPath string, port int) error {
 	}
 
 	httpSrv := &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
+		Addr:              net.JoinHostPort(host, strconv.Itoa(port)),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -79,7 +86,11 @@ func runServe(cmd *cobra.Command, dbPath string, port int) error {
 		serverErr <- httpSrv.ListenAndServe()
 	}()
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Сервер запущен: http://localhost:%d\n", port)
+	displayHost := host
+	if displayHost == "0.0.0.0" || displayHost == "::" {
+		displayHost = "localhost"
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Сервер запущен: http://%s:%d\n", displayHost, port)
 	fmt.Fprintf(cmd.OutOrStdout(), "База данных: %s\n", dbPath)
 	fmt.Fprintln(cmd.OutOrStdout(), "Остановить: Ctrl+C")
 

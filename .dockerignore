@@ -1,0 +1,11 @@
+.git
+.gitignore
+bin
+data
+*.db
+*.db-shm
+*.db-wal
+*.ulg
+*.csv
+*.exe
+README.md
