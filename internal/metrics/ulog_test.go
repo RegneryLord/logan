@@ -226,3 +226,40 @@ func TestCalculateULogMetricsWithoutHeaderTime(t *testing.T) {
 		t.Errorf("Start = %v, хотели нулевое время", got.Start)
 	}
 }
+
+// TestCalculateULogMetricsSamples проверяет точки графика высоты.
+func TestCalculateULogMetricsSamples(t *testing.T) {
+	source := &fakeULogSource{
+		header: parser.ULogHeader{Timestamp: 1_700_000_000_000_000},
+		msgs: []*parser.DecodedMessage{
+			decoded("vehicle_local_position",
+				field("timestamp", uint64(1_000_000)),
+				field("z", -10.0),
+			),
+			decoded("vehicle_global_position",
+				field("timestamp", uint64(2_000_000)),
+				field("alt", 500.0),
+			),
+			decoded("vehicle_local_position",
+				field("timestamp", uint64(3_000_000)),
+				field("z", -20.0),
+			),
+		},
+	}
+
+	got, err := CalculateULogMetrics(source)
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+
+	// Локальная позиция приоритетнее, поэтому глобальная в график не попадает.
+	if len(got.Samples) != 2 {
+		t.Fatalf("точек %d, хотели 2: %+v", len(got.Samples), got.Samples)
+	}
+	if got.Samples[0].Offset != 0 || got.Samples[0].Altitude != 10 {
+		t.Errorf("точка 0 = %+v", got.Samples[0])
+	}
+	if got.Samples[1].Offset != 2*time.Second || got.Samples[1].Altitude != 20 {
+		t.Errorf("точка 1 = %+v", got.Samples[1])
+	}
+}

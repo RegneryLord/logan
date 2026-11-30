@@ -140,7 +140,15 @@ func saveSummary(cmd *cobra.Command, path string, dbPath string, summary metrics
 		AvgSpeed:    summary.AvgSpeed,
 	}
 
-	id, err := store.SaveFlight(ctx, flight)
+	samples := make([]storage.Sample, 0, len(summary.Samples))
+	for _, sample := range summary.Samples {
+		samples = append(samples, storage.Sample{
+			Offset:   sample.Offset,
+			Altitude: sample.Altitude,
+		})
+	}
+
+	id, err := store.SaveFlightWithSamples(ctx, flight, samples)
 	if err != nil {
 		return err
 	}

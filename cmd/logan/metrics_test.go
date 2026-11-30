@@ -135,6 +135,9 @@ func TestCalculateSummaryULog(t *testing.T) {
 	if !summary.Start.Equal(wantStart) {
 		t.Errorf("Start = %v, хотели %v", summary.Start, wantStart)
 	}
+	if len(summary.Samples) != 2 {
+		t.Errorf("точек графика %d, хотели 2", len(summary.Samples))
+	}
 }
 
 func TestCalculateSummaryCSV(t *testing.T) {

@@ -111,7 +111,7 @@ func TestCalculate(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("ошибка = %v, хотели %v", err, tc.wantErr)
 				}
-				if got != (Summary{}) {
+				if got.Records != 0 || got.Samples != nil {
 					t.Errorf("для ошибки ждали нулевую сводку, получили %+v", got)
 				}
 				return
@@ -156,6 +156,57 @@ func TestCalculateDoesNotMutateRecords(t *testing.T) {
 	for i := range records {
 		if records[i] != original[i] {
 			t.Errorf("запись %d изменилась: было %+v, стало %+v", i, original[i], records[i])
+		}
+	}
+}
+
+func TestCalculateBuildsSamples(t *testing.T) {
+	base := time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC)
+	records := []parser.Record{
+		{Time: base.Add(10 * time.Second), Altitude: 150, Speed: 20, Voltage: 12.2},
+		{Time: base, Altitude: 100, Speed: 10, Voltage: 12.6},
+		{Time: base.Add(30 * time.Second), Altitude: 120, Speed: 15, Voltage: 12.8},
+	}
+
+	summary, err := Calculate(records)
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if len(summary.Samples) != 3 {
+		t.Fatalf("точек %d, хотели 3", len(summary.Samples))
+	}
+
+	wantOffsets := []time.Duration{0, 10 * time.Second, 30 * time.Second}
+	wantAltitudes := []float64{100, 150, 120}
+	for i := range summary.Samples {
+		if summary.Samples[i].Offset != wantOffsets[i] {
+			t.Errorf("точка %d: Offset = %v, хотели %v", i, summary.Samples[i].Offset, wantOffsets[i])
+		}
+		if summary.Samples[i].Altitude != wantAltitudes[i] {
+			t.Errorf("точка %d: Altitude = %v, хотели %v", i, summary.Samples[i].Altitude, wantAltitudes[i])
+		}
+	}
+}
+
+func TestDownsampleKeepsBounds(t *testing.T) {
+	samples := make([]Sample, 1000)
+	for i := range samples {
+		samples[i] = Sample{Offset: time.Duration(i) * time.Second, Altitude: float64(i)}
+	}
+
+	got := downsample(samples)
+	if len(got) != maxChartSamples {
+		t.Fatalf("точек %d, хотели %d", len(got), maxChartSamples)
+	}
+	if got[0].Offset != 0 {
+		t.Errorf("первая точка = %v, хотели 0", got[0].Offset)
+	}
+	if got[len(got)-1].Offset != 999*time.Second {
+		t.Errorf("последняя точка = %v, хотели 999s", got[len(got)-1].Offset)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Offset <= got[i-1].Offset {
+			t.Fatalf("точки не по возрастанию на индексе %d", i)
 		}
 	}
 }

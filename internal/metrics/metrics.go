@@ -29,6 +29,8 @@ type Summary struct {
 	MinVoltage float64
 	// AvgSpeed — средняя арифметическая скорость.
 	AvgSpeed float64
+	// Samples — точки графика высоты (не более maxChartSamples).
+	Samples []Sample
 }
 
 // Calculate строит сводку по записям. Порядок записей не важен:
@@ -74,6 +76,7 @@ func Calculate(records []parser.Record) (Summary, error) {
 	summary.End = latest
 	summary.Duration = latest.Sub(earliest)
 	summary.AvgSpeed = speedSum / float64(len(records))
+	summary.Samples = buildCSVSamples(records, earliest)
 
 	return summary, nil
 }

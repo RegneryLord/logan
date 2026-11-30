@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -226,5 +227,86 @@ VALUES ('old.csv', '2024-05-01T10:00:00Z', 60, 100, 10, 12)`); err != nil {
 	}
 	if len(flights) != 2 || flights[0].AvgSpeed != newFlight.AvgSpeed {
 		t.Fatalf("после миграции получили %+v", flights)
+	}
+}
+
+func TestSaveFlightWithSamples(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	flight := Flight{
+		FileName:    "samples.csv",
+		Date:        time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+		Duration:    3 * time.Second,
+		MaxAltitude: 100,
+		MaxSpeed:    10,
+		MinVoltage:  12,
+		AvgSpeed:    9,
+	}
+	samples := []Sample{
+		{Offset: 0, Altitude: 10},
+		{Offset: 1500 * time.Millisecond, Altitude: 12.5},
+		{Offset: 3 * time.Second, Altitude: 100},
+	}
+
+	id, err := store.SaveFlightWithSamples(ctx, flight, samples)
+	if err != nil {
+		t.Fatalf("сохранение с точками: %v", err)
+	}
+
+	got, err := store.GetFlight(ctx, id)
+	if err != nil {
+		t.Fatalf("получение полёта: %v", err)
+	}
+	if got.FileName != flight.FileName || got.MaxAltitude != flight.MaxAltitude {
+		t.Errorf("GetFlight вернул %+v", got)
+	}
+	if !got.Date.Equal(flight.Date) {
+		t.Errorf("Date = %v, хотели %v", got.Date, flight.Date)
+	}
+	if got.Duration != flight.Duration {
+		t.Errorf("Duration = %v, хотели %v", got.Duration, flight.Duration)
+	}
+
+	gotSamples, err := store.ListFlightSamples(ctx, id)
+	if err != nil {
+		t.Fatalf("получение точек: %v", err)
+	}
+	if len(gotSamples) != len(samples) {
+		t.Fatalf("точек %d, хотели %d", len(gotSamples), len(samples))
+	}
+	for i, want := range samples {
+		if gotSamples[i].Offset != want.Offset || gotSamples[i].Altitude != want.Altitude {
+			t.Errorf("точка %d = %+v, хотели %+v", i, gotSamples[i], want)
+		}
+	}
+}
+
+func TestSaveFlightWithoutSamples(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	id, err := store.SaveFlight(ctx, Flight{
+		FileName: "plain.csv",
+		Date:     time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("сохранение: %v", err)
+	}
+
+	samples, err := store.ListFlightSamples(ctx, id)
+	if err != nil {
+		t.Fatalf("получение точек: %v", err)
+	}
+	if len(samples) != 0 {
+		t.Errorf("точек %d, хотели 0", len(samples))
+	}
+}
+
+func TestGetFlightNotFound(t *testing.T) {
+	store := newTestStore(t)
+
+	if _, err := store.GetFlight(context.Background(), 999); !errors.Is(err, ErrFlightNotFound) {
+		t.Fatalf("ошибка = %v, хотели ErrFlightNotFound", err)
 	}
 }

@@ -4,50 +4,12 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Logan — журнал полётов</title>
+    {{template "base-styles" .}}
     <style>
-        :root { color-scheme: light; }
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
-            background: #f4f6f8;
-            color: #1f2933;
-        }
-        .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; }
-        h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -0.01em; }
-        .sub { margin: 0; color: #61707d; font-size: 14px; }
-        table {
-            width: 100%;
-            margin-top: 24px;
-            border-collapse: collapse;
-            background: #fff;
-            border-radius: 10px;
-            overflow: hidden;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-        }
-        th, td { padding: 11px 14px; text-align: left; font-size: 14px; border-bottom: 1px solid #e4e9ed; }
-        th {
-            background: #eef2f5;
-            color: #52606d;
-            font-size: 12px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-        }
-        tbody tr:hover { background: #f8fafb; }
-        tbody tr:last-child td { border-bottom: none; }
-        .num { text-align: right; font-variant-numeric: tabular-nums; }
-        .empty {
-            margin-top: 24px;
-            padding: 36px 20px;
-            background: #fff;
-            border-radius: 10px;
-            text-align: center;
-            color: #61707d;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-        }
-        .empty code { background: #eef2f5; padding: 2px 6px; border-radius: 4px; }
-        footer { margin-top: 28px; color: #8a97a3; font-size: 12px; }
+        tbody tr[data-href] { cursor: pointer; }
+        tbody tr[data-href]:focus { outline: 2px solid #2563eb; outline-offset: -2px; }
+        .file-link { color: inherit; text-decoration: none; }
+        .file-link:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -73,9 +35,9 @@
         </thead>
         <tbody>
         {{range .Flights}}
-        <tr>
+        <tr data-href="/flight/{{.ID}}" tabindex="0">
             <td>{{.ID}}</td>
-            <td>{{.FileName}}</td>
+            <td><a class="file-link" href="/flight/{{.ID}}">{{.FileName}}</a></td>
             <td>{{date .Date}}</td>
             <td class="num">{{duration .Duration}}</td>
             <td class="num">{{num .MaxAltitude}} м</td>
@@ -95,6 +57,20 @@
 
     <footer>Обновлено {{date .Now}}</footer>
 </div>
+
+<script>
+    document.querySelectorAll('tr[data-href]').forEach(function (row) {
+        function open() { window.location.href = row.getAttribute('data-href'); }
+
+        row.addEventListener('click', open);
+        row.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                open();
+            }
+        });
+    });
+</script>
 </body>
 </html>
 {{end}}

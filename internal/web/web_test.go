@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,21 +13,49 @@ import (
 	"logan/internal/storage"
 )
 
-// fakeLister подменяет базу данных в тестах.
-type fakeLister struct {
-	flights []storage.Flight
-	err     error
+// fakeStore подменяет базу данных в тестах.
+type fakeStore struct {
+	flights    []storage.Flight
+	flight     storage.Flight
+	samples    []storage.Sample
+	listErr    error
+	getErr     error
+	samplesErr error
 }
 
-func (f fakeLister) ListFlights(context.Context) ([]storage.Flight, error) {
-	return f.flights, f.err
+func (f fakeStore) ListFlights(context.Context) ([]storage.Flight, error) {
+	return f.flights, f.listErr
 }
 
-func newTestServer(t *testing.T, lister FlightLister) http.Handler {
+func (f fakeStore) GetFlight(context.Context, int64) (storage.Flight, error) {
+	if f.getErr != nil {
+		return storage.Flight{}, f.getErr
+	}
+	return f.flight, nil
+}
+
+func (f fakeStore) ListFlightSamples(context.Context, int64) ([]storage.Sample, error) {
+	return f.samples, f.samplesErr
+}
+
+func testFlight() storage.Flight {
+	return storage.Flight{
+		ID:          1,
+		FileName:    "flight_01.csv",
+		Date:        time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+		Duration:    90 * time.Second,
+		MaxAltitude: 125.2,
+		MaxSpeed:    16.9,
+		MinVoltage:  12.45,
+		AvgSpeed:    16.06,
+	}
+}
+
+func newTestServer(t *testing.T, store FlightStore) http.Handler {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv, err := NewServer(lister, logger)
+	srv, err := NewServer(store, logger)
 	if err != nil {
 		t.Fatalf("не удалось собрать сервер: %v", err)
 	}
@@ -37,18 +64,7 @@ func newTestServer(t *testing.T, lister FlightLister) http.Handler {
 }
 
 func TestIndexRendersFlights(t *testing.T) {
-	handler := newTestServer(t, fakeLister{flights: []storage.Flight{
-		{
-			ID:          1,
-			FileName:    "flight_01.csv",
-			Date:        time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
-			Duration:    90 * time.Second,
-			MaxAltitude: 125.2,
-			MaxSpeed:    16.9,
-			MinVoltage:  12.45,
-			AvgSpeed:    16.06,
-		},
-	}})
+	handler := newTestServer(t, fakeStore{flights: []storage.Flight{testFlight()}})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -69,6 +85,8 @@ func TestIndexRendersFlights(t *testing.T) {
 		"16.06",
 		"12.45",
 		"Всего полётов: 1",
+		`data-href="/flight/1"`,
+		`href="/flight/1"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("в ответе нет %q", want)
@@ -77,7 +95,7 @@ func TestIndexRendersFlights(t *testing.T) {
 }
 
 func TestIndexEmptyState(t *testing.T) {
-	handler := newTestServer(t, fakeLister{})
+	handler := newTestServer(t, fakeStore{})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -86,14 +104,14 @@ func TestIndexEmptyState(t *testing.T) {
 		t.Fatalf("код ответа = %d, хотели 200", rec.Code)
 	}
 	if body := rec.Body.String(); !strings.Contains(body, "Полётов пока нет") {
-		t.Errorf("нет сообщения о пустом списке: %s", body)
+		t.Errorf("нет сообщения о пустом списке")
 	}
 }
 
 func TestIndexEscapesFileName(t *testing.T) {
-	handler := newTestServer(t, fakeLister{flights: []storage.Flight{
-		{ID: 7, FileName: `<script>alert("x")</script>.csv`},
-	}})
+	flight := testFlight()
+	flight.FileName = `<script>alert("x")</script>.csv`
+	handler := newTestServer(t, fakeStore{flights: []storage.Flight{flight}})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -103,12 +121,12 @@ func TestIndexEscapesFileName(t *testing.T) {
 		t.Error("имя файла не экранировано")
 	}
 	if !strings.Contains(body, "&lt;script&gt;") {
-		t.Errorf("не нашли экранированное имя: %s", body)
+		t.Errorf("не нашли экранированное имя")
 	}
 }
 
 func TestIndexStorageError(t *testing.T) {
-	handler := newTestServer(t, fakeLister{err: errors.New("db is broken")})
+	handler := newTestServer(t, fakeStore{listErr: context.DeadlineExceeded})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -118,8 +136,101 @@ func TestIndexStorageError(t *testing.T) {
 	}
 }
 
+func TestFlightPage(t *testing.T) {
+	store := fakeStore{
+		flight: testFlight(),
+		samples: []storage.Sample{
+			{Offset: 0, Altitude: 10},
+			{Offset: 1500 * time.Millisecond, Altitude: 12.5},
+		},
+	}
+	handler := newTestServer(t, store)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flight/1", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код ответа = %d, хотели 200", rec.Code)
+	}
+
+	body := rec.Body.String()
+	for _, want := range []string{
+		"flight_01.csv",
+		"Полёт №1",
+		"1m30s",
+		"125.20 м",
+		"16.90 м/с",
+		"16.06 м/с",
+		"12.45 В",
+		"cdn.jsdelivr.net/npm/chart.js",
+		"altitudeChart",
+		`[{"x":0,"y":10},{"x":1.5,"y":12.5}]`,
+		"← К журналу полётов",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("в ответе нет %q", want)
+		}
+	}
+}
+
+func TestFlightPageNotFound(t *testing.T) {
+	handler := newTestServer(t, fakeStore{getErr: storage.ErrFlightNotFound})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flight/42", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("код ответа = %d, хотели 404", rec.Code)
+	}
+}
+
+func TestFlightPageInvalidID(t *testing.T) {
+	handler := newTestServer(t, fakeStore{flight: testFlight()})
+
+	for _, path := range []string{"/flight/abc", "/flight/0", "/flight/-3"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: код ответа = %d, хотели 400", path, rec.Code)
+		}
+	}
+}
+
+func TestFlightPageWithoutSamples(t *testing.T) {
+	handler := newTestServer(t, fakeStore{flight: testFlight()})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flight/1", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код ответа = %d, хотели 200", rec.Code)
+	}
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "нет точек высоты") {
+		t.Error("нет сообщения об отсутствии точек")
+	}
+	if strings.Contains(body, "cdn.jsdelivr.net") {
+		t.Error("Chart.js не должен подключаться без данных")
+	}
+}
+
+func TestFlightPageSamplesError(t *testing.T) {
+	handler := newTestServer(t, fakeStore{
+		flight:     testFlight(),
+		samplesErr: context.DeadlineExceeded,
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flight/1", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("код ответа = %d, хотели 500", rec.Code)
+	}
+}
+
 func TestUnknownPath(t *testing.T) {
-	handler := newTestServer(t, fakeLister{})
+	handler := newTestServer(t, fakeStore{})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
@@ -130,7 +241,7 @@ func TestUnknownPath(t *testing.T) {
 }
 
 func TestWrongMethod(t *testing.T) {
-	handler := newTestServer(t, fakeLister{})
+	handler := newTestServer(t, fakeStore{})
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))

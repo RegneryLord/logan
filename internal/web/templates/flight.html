@@ -1,0 +1,131 @@
+{{define "flight.html"}}<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Logan — {{.Flight.FileName}}</title>
+    {{template "base-styles" .}}
+</head>
+<body>
+<div class="wrap">
+    <a class="back" href="/">← К журналу полётов</a>
+
+    <header>
+        <h1>{{.Flight.FileName}}</h1>
+        <p class="sub">Полёт №{{.Flight.ID}}</p>
+    </header>
+
+    <section class="cards">
+        <div class="card">
+            <span class="card-label">Дата</span>
+            <span class="card-value">{{date .Flight.Date}}</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Длительность</span>
+            <span class="card-value">{{duration .Flight.Duration}}</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Макс. высота</span>
+            <span class="card-value">{{num .Flight.MaxAltitude}} м</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Макс. скорость</span>
+            <span class="card-value">{{num .Flight.MaxSpeed}} м/с</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Средняя скорость</span>
+            <span class="card-value">{{num .Flight.AvgSpeed}} м/с</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Мин. напряжение</span>
+            <span class="card-value">{{num .Flight.MinVoltage}} В</span>
+        </div>
+    </section>
+
+    <section class="chart-card">
+        <h2>Высота по времени</h2>
+        {{if .HasChart}}
+        <div class="chart-box">
+            <canvas id="altitudeChart"></canvas>
+        </div>
+        <p id="chart-fallback" class="empty-note" hidden>
+            Не удалось загрузить Chart.js с CDN — график недоступен, сводка полёта выше.
+        </p>
+        {{else}}
+        <p class="empty-note">
+            Для этого полёта нет точек высоты. Сохраните его командой
+            <code>logan metrics --save &lt;файл&gt;</code>.
+        </p>
+        {{end}}
+    </section>
+
+    <footer>Обновлено {{date .Now}}</footer>
+</div>
+
+{{if .HasChart}}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+    (function () {
+        var points = {{.Points}};
+        var canvas = document.getElementById('altitudeChart');
+
+        if (typeof Chart === 'undefined') {
+            canvas.style.display = 'none';
+            document.getElementById('chart-fallback').hidden = false;
+            return;
+        }
+
+        new Chart(canvas, {
+            type: 'line',
+            data: {
+                datasets: [{
+                    label: 'Высота, м',
+                    data: points,
+                    borderColor: '#2563eb',
+                    backgroundColor: 'rgba(37, 99, 235, 0.12)',
+                    fill: true,
+                    borderWidth: 2,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    tension: 0.25
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                parsing: false,
+                animation: false,
+                interaction: { mode: 'nearest', intersect: false },
+                scales: {
+                    x: {
+                        type: 'linear',
+                        title: { display: true, text: 'Время, с' },
+                        grid: { color: '#eef2f5' },
+                        ticks: { maxTicksLimit: 8 }
+                    },
+                    y: {
+                        title: { display: true, text: 'Высота, м' },
+                        grid: { color: '#eef2f5' }
+                    }
+                },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            title: function (items) {
+                                return 't = ' + items[0].parsed.x.toFixed(1) + ' с';
+                            },
+                            label: function (item) {
+                                return item.parsed.y.toFixed(2) + ' м';
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    })();
+</script>
+{{end}}
+</body>
+</html>
+{{end}}

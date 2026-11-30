@@ -45,8 +45,10 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 
 		localAltitude      float64
 		haveLocalAltitude  bool
+		localAltPoints     []altitudePoint
 		globalAltitude     float64
 		haveGlobalAltitude bool
+		globalAltPoints    []altitudePoint
 
 		localSpeed      float64
 		haveLocalSpeed  bool
@@ -75,7 +77,8 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 		}
 		records++
 
-		if ts, ok := messageTimestamp(msg); ok {
+		ts, hasTimestamp := messageTimestamp(msg)
+		if hasTimestamp {
 			if !haveTime || ts < earliest {
 				earliest = ts
 			}
@@ -92,6 +95,9 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 				if !haveLocalAltitude || altitude > localAltitude {
 					localAltitude = altitude
 					haveLocalAltitude = true
+				}
+				if hasTimestamp {
+					localAltPoints = append(localAltPoints, altitudePoint{timestamp: ts, altitude: altitude})
 				}
 			}
 
@@ -113,6 +119,9 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 				if !haveGlobalAltitude || alt > globalAltitude {
 					globalAltitude = alt
 					haveGlobalAltitude = true
+				}
+				if hasTimestamp {
+					globalAltPoints = append(globalAltPoints, altitudePoint{timestamp: ts, altitude: alt})
 				}
 			}
 
@@ -171,6 +180,14 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 			summary.Start = header.Time()
 			summary.End = summary.Start.Add(summary.Duration)
 		}
+
+		// Для графика берём ту же высоту, что и для максимума:
+		// локальная позиция приоритетнее глобальной.
+		altPoints := localAltPoints
+		if len(altPoints) == 0 {
+			altPoints = globalAltPoints
+		}
+		summary.Samples = buildULogSamples(altPoints, earliest)
 	}
 
 	return summary, nil
