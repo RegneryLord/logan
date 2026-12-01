@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"logan/internal/metrics"
 	"logan/internal/parser"
 )
 
@@ -225,7 +225,7 @@ func printAttitude(out io.Writer, msgs []*parser.DecodedMessage) {
 		}
 
 		if q, ok := msg.Field("q"); ok {
-			roll, pitch, ok := quatRollPitch(q.Value)
+			roll, pitch, ok := metrics.QuatRollPitch(q.Value)
 			if ok {
 				parts = append(parts,
 					fmt.Sprintf("roll=%.2f°", roll),
@@ -270,38 +270,6 @@ func plural(n int, one, few, many string) string {
 	default:
 		return many
 	}
-}
-
-// quatRollPitch считает крен и тангаж (в градусах) из кватерниона wxyz.
-func quatRollPitch(value any) (roll, pitch float64, ok bool) {
-	array, ok := value.([]any)
-	if !ok || len(array) < 4 {
-		return 0, 0, false
-	}
-
-	q := make([]float64, 4)
-	for i := 0; i < 4; i++ {
-		v, ok := array[i].(float64)
-		if !ok {
-			return 0, 0, false
-		}
-		q[i] = v
-	}
-
-	w, x, y, z := q[0], q[1], q[2], q[3]
-	roll = math.Atan2(2*(w*x+y*z), 1-2*(x*x+y*y))
-
-	sinPitch := 2 * (w*y - z*x)
-	if sinPitch > 1 {
-		sinPitch = 1
-	}
-	if sinPitch < -1 {
-		sinPitch = -1
-	}
-	pitch = math.Asin(sinPitch)
-
-	const radToDeg = 180 / math.Pi
-	return roll * radToDeg, pitch * radToDeg, true
 }
 
 // formatValue печатает декодированное значение поля.

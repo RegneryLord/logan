@@ -70,6 +70,7 @@ func runMetrics(cmd *cobra.Command, path string, save bool, dbPath string) error
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Сводка по файлу: %s\n\n", path)
 	printMetricsTable(cmd, fileSummary.Summary)
+	printAnomalies(cmd, fileSummary.Summary.Anomalies)
 	for _, note := range fileSummary.Notes {
 		fmt.Fprintf(out, "\nВнимание: %s.\n", note)
 	}
@@ -144,15 +145,29 @@ func printBatchReport(cmd *cobra.Command, dir string, report batch.Report, save 
 			continue
 		}
 
-		fmt.Fprintf(out, "  [ok]   %-42s %s, высота %s, скорость %s\n",
+		line := fmt.Sprintf("  [ok]   %-42s %s, высота %s, скорость %s",
 			name,
 			formatDuration(result.Summary.Duration),
 			fmt.Sprintf("%.2f м", result.Summary.MaxAltitude),
 			fmt.Sprintf("%.2f м/с", result.Summary.MaxSpeed),
 		)
+		if n := len(result.Summary.Anomalies); n > 0 {
+			line += fmt.Sprintf("  %sаномалий: %d%s", ansiRed, n, ansiReset)
+		}
+		fmt.Fprintln(out, line)
 	}
 
 	fmt.Fprintf(out, "\nУспешно: %d\nС ошибками: %d\n", report.Succeeded, report.Failed)
+
+	anomalous := 0
+	for _, result := range report.Results {
+		if len(result.Summary.Anomalies) > 0 {
+			anomalous++
+		}
+	}
+	if anomalous > 0 {
+		fmt.Fprintf(out, "%sС аномалиями: %d%s\n", ansiRed, anomalous, ansiReset)
+	}
 	if save {
 		fmt.Fprintf(out, "Сохранено в БД: %d (%s)\n", report.Saved, dbPath)
 	}
@@ -191,6 +206,12 @@ func saveFlight(ctx context.Context, store *storage.Store, path string, summary 
 		AvgSpeed:    summary.AvgSpeed,
 	}
 
+	anomalyTexts := make([]string, 0, len(summary.Anomalies))
+	for _, anomaly := range summary.Anomalies {
+		anomalyTexts = append(anomalyTexts, anomaly.Description)
+	}
+	flight.Anomalies = strings.Join(anomalyTexts, ", ")
+
 	samples := make([]storage.Sample, 0, len(summary.Samples))
 	for _, sample := range summary.Samples {
 		samples = append(samples, storage.Sample{
@@ -200,6 +221,25 @@ func saveFlight(ctx context.Context, store *storage.Store, path string, summary 
 	}
 
 	return store.SaveFlightWithSamples(ctx, flight, samples)
+}
+
+// ANSI-коды для выделения аномалий красным в терминале.
+const (
+	ansiRed   = "\x1b[31m"
+	ansiReset = "\x1b[0m"
+)
+
+// printAnomalies печатает найденные проблемы красным после таблицы.
+func printAnomalies(cmd *cobra.Command, anomalies []metrics.Anomaly) {
+	if len(anomalies) == 0 {
+		return
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "\n%sНайдены аномалии (%d):%s\n", ansiRed, len(anomalies), ansiReset)
+	for _, anomaly := range anomalies {
+		fmt.Fprintf(out, "%s  • %s%s\n", ansiRed, anomaly.Description, ansiReset)
+	}
 }
 
 // printMetricsTable рисует сводку в виде таблицы с рамкой.

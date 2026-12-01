@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"logan/internal/parser"
@@ -15,7 +16,13 @@ const (
 	topicGlobalPosition = "vehicle_global_position"
 	topicGPS            = "sensor_gps"
 	topicBattery        = "battery_status"
+	topicAttitude       = "vehicle_attitude"
+	topicSensorAccel    = "sensor_accel"
+	topicAcceleration   = "vehicle_acceleration"
 )
+
+// standardGravity — ускорение свободного падения для перевода м/с² в g.
+const standardGravity = 9.80665
 
 // ULogSource — поток декодированных сообщений ULog.
 type ULogSource interface {
@@ -62,6 +69,18 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 		minVoltage  float64
 		haveVoltage bool
 
+		maxTemperature  float64
+		haveTemperature bool
+
+		maxAngularRate   float64
+		prevRoll         float64
+		prevPitch        float64
+		prevAttitudeTS   uint64
+		havePrevAttitude bool
+
+		maxOverload  float64
+		haveOverload bool
+
 		earliest uint64
 		latest   uint64
 		haveTime bool
@@ -86,6 +105,13 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 				latest = ts
 			}
 			haveTime = true
+		}
+
+		if temperature, ok := messageTemperature(msg); ok {
+			if !haveTemperature || temperature > maxTemperature {
+				maxTemperature = temperature
+				haveTemperature = true
+			}
 		}
 
 		switch msg.Name {
@@ -142,6 +168,41 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 					haveVoltage = true
 				}
 			}
+
+		case topicAttitude:
+			if q, ok := msg.Field("q"); ok {
+				roll, pitch, ok := QuatRollPitch(q.Value)
+				if ok {
+					if hasTimestamp && havePrevAttitude && ts > prevAttitudeTS {
+						dt := float64(ts-prevAttitudeTS) / 1e6 // секунды
+						if dt > 0 {
+							rollRate := math.Abs(normalizeAngleDelta(roll-prevRoll)) / dt
+							pitchRate := math.Abs(normalizeAngleDelta(pitch-prevPitch)) / dt
+							if rate := math.Max(rollRate, pitchRate); rate > maxAngularRate {
+								maxAngularRate = rate
+							}
+						}
+					}
+					if hasTimestamp {
+						prevRoll = roll
+						prevPitch = pitch
+						prevAttitudeTS = ts
+						havePrevAttitude = true
+					}
+				}
+			}
+
+		case topicSensorAccel, topicAcceleration:
+			x, okX := floatField(msg, "x")
+			y, okY := floatField(msg, "y")
+			z, okZ := floatField(msg, "z")
+			if okX && okY && okZ {
+				overload := math.Sqrt(x*x+y*y+z*z) / standardGravity
+				if !haveOverload || overload > maxOverload {
+					maxOverload = overload
+					haveOverload = true
+				}
+			}
 		}
 	}
 
@@ -170,6 +231,13 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 	if haveVoltage {
 		summary.MinVoltage = minVoltage
 	}
+	if haveTemperature {
+		summary.MaxTemperature = maxTemperature
+	}
+	if haveOverload {
+		summary.MaxOverload = maxOverload
+	}
+	summary.MaxAngularRate = maxAngularRate
 
 	if haveTime {
 		summary.Duration = time.Duration(latest-earliest) * time.Microsecond
@@ -190,7 +258,34 @@ func CalculateULogMetrics(source ULogSource) (Summary, error) {
 		summary.Samples = buildULogSamples(altPoints, earliest)
 	}
 
+	summary.Anomalies = DetectAnomalies(summary)
+
 	return summary, nil
+}
+
+// messageTemperature ищет максимальное float-поле, в имени которого есть
+// «temp» (cpu_temp, temperature, esc_temperature и т.п.).
+func messageTemperature(msg *parser.DecodedMessage) (float64, bool) {
+	var (
+		maxTemp float64
+		found   bool
+	)
+
+	for _, field := range msg.Fields {
+		if !strings.Contains(strings.ToLower(field.Name), "temp") {
+			continue
+		}
+		value, ok := field.Value.(float64)
+		if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		if !found || value > maxTemp {
+			maxTemp = value
+			found = true
+		}
+	}
+
+	return maxTemp, found
 }
 
 // messageTimestamp возвращает поле timestamp сообщения.

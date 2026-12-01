@@ -216,6 +216,7 @@ VALUES ('old.csv', '2024-05-01T10:00:00Z', 60, 100, 10, 12)`); err != nil {
 		MaxSpeed:    20,
 		MinVoltage:  11.5,
 		AvgSpeed:    17.25,
+		Anomalies:   "Перегрев: 95.0 °C выше порога 80 °C",
 	}
 	if _, err := store.SaveFlight(ctx, newFlight); err != nil {
 		t.Fatalf("сохранение после миграции: %v", err)
@@ -227,6 +228,9 @@ VALUES ('old.csv', '2024-05-01T10:00:00Z', 60, 100, 10, 12)`); err != nil {
 	}
 	if len(flights) != 2 || flights[0].AvgSpeed != newFlight.AvgSpeed {
 		t.Fatalf("после миграции получили %+v", flights)
+	}
+	if flights[0].Anomalies != newFlight.Anomalies {
+		t.Errorf("Anomalies = %q, хотели %q", flights[0].Anomalies, newFlight.Anomalies)
 	}
 }
 
@@ -242,6 +246,7 @@ func TestSaveFlightWithSamples(t *testing.T) {
 		MaxSpeed:    10,
 		MinVoltage:  12,
 		AvgSpeed:    9,
+		Anomalies:   "Просадка напряжения: 9.90 В ниже порога 10.5 В",
 	}
 	samples := []Sample{
 		{Offset: 0, Altitude: 10},
@@ -266,6 +271,9 @@ func TestSaveFlightWithSamples(t *testing.T) {
 	}
 	if got.Duration != flight.Duration {
 		t.Errorf("Duration = %v, хотели %v", got.Duration, flight.Duration)
+	}
+	if got.Anomalies != flight.Anomalies {
+		t.Errorf("Anomalies = %q, хотели %q", got.Anomalies, flight.Anomalies)
 	}
 
 	gotSamples, err := store.ListFlightSamples(ctx, id)

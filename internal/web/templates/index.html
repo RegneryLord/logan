@@ -31,6 +31,7 @@
             <th class="num">Макс. скорость</th>
             <th class="num">Средняя скорость</th>
             <th class="num">Мин. напряжение</th>
+            <th>Статус</th>
         </tr>
         </thead>
         <tbody>
@@ -44,6 +45,13 @@
             <td class="num">{{num .MaxSpeed}} м/с</td>
             <td class="num">{{num .AvgSpeed}} м/с</td>
             <td class="num">{{num .MinVoltage}} В</td>
+            <td>
+                {{if .Anomalies}}
+                <span class="badge badge-alert" title="{{.Anomalies}}">Аномалия!</span>
+                {{else}}
+                <span class="badge badge-ok">Норма</span>
+                {{end}}
+            </td>
         </tr>
         {{end}}
         </tbody>

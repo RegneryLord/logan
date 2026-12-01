@@ -42,6 +42,13 @@
         </div>
     </section>
 
+    {{if .Flight.Anomalies}}
+    <section class="chart-card">
+        <h2>Аномалии</h2>
+        <p class="anomaly-box">{{.Flight.Anomalies}}</p>
+    </section>
+    {{end}}
+
     <section class="chart-card">
         <h2>Высота по времени</h2>
         {{if .HasChart}}

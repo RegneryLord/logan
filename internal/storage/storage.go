@@ -23,6 +23,8 @@ type Flight struct {
 	MaxSpeed    float64
 	MinVoltage  float64
 	AvgSpeed    float64
+	// Anomalies — описание найденных проблем через запятую (пустая строка — норма).
+	Anomalies string
 }
 
 // Sample — точка графика высоты, привязанная к полёту.
@@ -49,11 +51,15 @@ CREATE TABLE IF NOT EXISTS flights (
     max_altitude REAL    NOT NULL,
     max_speed    REAL    NOT NULL,
     min_voltage  REAL    NOT NULL,
-    avg_speed    REAL    NOT NULL DEFAULT 0
+    avg_speed    REAL    NOT NULL DEFAULT 0,
+    anomalies    TEXT    NOT NULL DEFAULT ''
 );`
 
-// addAvgSpeed — миграция баз, созданных до появления колонки avg_speed.
-const addAvgSpeed = `ALTER TABLE flights ADD COLUMN avg_speed REAL NOT NULL DEFAULT 0;`
+// Миграции баз, созданных до появления новых колонок.
+const (
+	addAvgSpeed  = `ALTER TABLE flights ADD COLUMN avg_speed REAL NOT NULL DEFAULT 0;`
+	addAnomalies = `ALTER TABLE flights ADD COLUMN anomalies TEXT NOT NULL DEFAULT '';`
+)
 
 const createDateIndex = `
 CREATE INDEX IF NOT EXISTS idx_flights_date ON flights(date);`
@@ -133,6 +139,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("добавление колонки avg_speed: %w", err)
 		}
 	}
+	if !columns["anomalies"] {
+		if _, err := s.db.ExecContext(ctx, addAnomalies); err != nil {
+			return fmt.Errorf("добавление колонки anomalies: %w", err)
+		}
+	}
 
 	return nil
 }
@@ -189,8 +200,8 @@ func (s *Store) SaveFlightWithSamples(ctx context.Context, f Flight, samples []S
 	}
 
 	const insertFlight = `
-INSERT INTO flights (file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed)
-VALUES (?, ?, ?, ?, ?, ?, ?)`
+INSERT INTO flights (file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed, anomalies)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -206,6 +217,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`
 		f.MaxSpeed,
 		f.MinVoltage,
 		f.AvgSpeed,
+		f.Anomalies,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("сохранение полёта %s: %w", f.FileName, err)
@@ -243,7 +255,7 @@ INSERT INTO flight_samples (flight_id, time_offset, altitude) VALUES (?, ?, ?)`
 // ListFlights возвращает все полёты, начиная с самых новых.
 func (s *Store) ListFlights(ctx context.Context) ([]Flight, error) {
 	const query = `
-SELECT id, file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed
+SELECT id, file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed, anomalies
 FROM flights
 ORDER BY date DESC, id DESC`
 
@@ -271,7 +283,7 @@ ORDER BY date DESC, id DESC`
 // GetFlight возвращает один полёт по идентификатору.
 func (s *Store) GetFlight(ctx context.Context, id int64) (Flight, error) {
 	const query = `
-SELECT id, file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed
+SELECT id, file_name, date, duration, max_altitude, max_speed, min_voltage, avg_speed, anomalies
 FROM flights
 WHERE id = ?`
 
@@ -341,6 +353,7 @@ func scanFlight(row rowScanner) (Flight, error) {
 		&flight.MaxSpeed,
 		&flight.MinVoltage,
 		&flight.AvgSpeed,
+		&flight.Anomalies,
 	); err != nil {
 		return Flight{}, err
 	}

@@ -57,6 +57,12 @@ func saveSummary(ctx context.Context, store *storage.Store, path string, summary
 		AvgSpeed:    summary.AvgSpeed,
 	}
 
+	descriptions := make([]string, 0, len(summary.Anomalies))
+	for _, anomaly := range summary.Anomalies {
+		descriptions = append(descriptions, anomaly.Description)
+	}
+	flight.Anomalies = strings.Join(descriptions, ", ")
+
 	samples := make([]storage.Sample, 0, len(summary.Samples))
 	for _, sample := range summary.Samples {
 		samples = append(samples, storage.Sample{Offset: sample.Offset, Altitude: sample.Altitude})

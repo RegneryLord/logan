@@ -29,8 +29,16 @@ type Summary struct {
 	MinVoltage float64
 	// AvgSpeed — средняя арифметическая скорость.
 	AvgSpeed float64
+	// MaxTemperature — максимальная температура, °C (0 — данных не было).
+	MaxTemperature float64
+	// MaxAngularRate — максимальная скорость изменения крена/тангажа, °/с.
+	MaxAngularRate float64
+	// MaxOverload — максимальная перегрузка, g.
+	MaxOverload float64
 	// Samples — точки графика высоты (не более maxChartSamples).
 	Samples []Sample
+	// Anomalies — найденные детектором проблемы.
+	Anomalies []Anomaly
 }
 
 // Calculate строит сводку по записям. Порядок записей не важен:
@@ -77,6 +85,7 @@ func Calculate(records []parser.Record) (Summary, error) {
 	summary.Duration = latest.Sub(earliest)
 	summary.AvgSpeed = speedSum / float64(len(records))
 	summary.Samples = buildCSVSamples(records, earliest)
+	summary.Anomalies = DetectAnomalies(summary)
 
 	return summary, nil
 }

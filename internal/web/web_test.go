@@ -87,10 +87,45 @@ func TestIndexRendersFlights(t *testing.T) {
 		"Всего полётов: 1",
 		`data-href="/flight/1"`,
 		`href="/flight/1"`,
+		"Норма",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("в ответе нет %q", want)
 		}
+	}
+}
+
+func TestIndexAnomalyBadge(t *testing.T) {
+	flight := testFlight()
+	flight.Anomalies = "Просадка напряжения: 9.80 В ниже порога 10.5 В"
+
+	handler := newTestServer(t, fakeStore{flights: []storage.Flight{flight}})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "Аномалия!") {
+		t.Error("нет плашки «Аномалия!»")
+	}
+	if !strings.Contains(body, flight.Anomalies) {
+		t.Error("нет описания аномалии во всплывающей подсказке")
+	}
+	if strings.Contains(body, ">Норма<") {
+		t.Error("для аномального полёта показана плашка «Норма»")
+	}
+}
+
+func TestFlightPageAnomalies(t *testing.T) {
+	flight := testFlight()
+	flight.Anomalies = "Перегрев: 91.5 °C выше порога 80 °C"
+
+	handler := newTestServer(t, fakeStore{flight: flight})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flight/1", nil))
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "Аномалии") || !strings.Contains(body, flight.Anomalies) {
+		t.Error("в карточке нет блока аномалий")
 	}
 }
 

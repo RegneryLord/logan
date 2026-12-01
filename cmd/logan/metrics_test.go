@@ -212,3 +212,59 @@ func TestRunBatchMetricsCommandSaves(t *testing.T) {
 		t.Errorf("FileName = %q", flights[0].FileName)
 	}
 }
+
+const lowVoltageCSV = `time,altitude,speed,voltage
+2024-05-01T10:00:00Z,10,5,9.8
+2024-05-01T10:00:01Z,11,6,9.9
+`
+
+func TestMetricsCommandPrintsAnomalies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "low.csv")
+	writeTestFile(t, path, lowVoltageCSV)
+
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	if err := runMetrics(cmd, path, false, ""); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{"Найдены аномалии", "Просадка напряжения", "\x1b[31m"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("в выводе нет %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestMetricsSaveAnomalies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "low.csv")
+	writeTestFile(t, path, lowVoltageCSV)
+
+	dbPath := filepath.Join(t.TempDir(), "flights.db")
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	if err := runMetrics(cmd, path, true, dbPath); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+
+	store, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("открытие БД: %v", err)
+	}
+	defer store.Close()
+
+	flights, err := store.ListFlights(context.Background())
+	if err != nil {
+		t.Fatalf("список полётов: %v", err)
+	}
+	if len(flights) != 1 {
+		t.Fatalf("в БД %d полётов, хотели 1", len(flights))
+	}
+	if !strings.Contains(flights[0].Anomalies, "Просадка напряжения") {
+		t.Errorf("Anomalies = %q", flights[0].Anomalies)
+	}
+}
