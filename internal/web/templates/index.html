@@ -10,14 +10,38 @@
         tbody tr[data-href]:focus { outline: 2px solid #2563eb; outline-offset: -2px; }
         .file-link { color: inherit; text-decoration: none; }
         .file-link:hover { text-decoration: underline; }
+        th { white-space: nowrap; }
+        th, td { padding-left: 10px; padding-right: 10px; }
+        td:nth-child(3) { white-space: nowrap; }
     </style>
 </head>
 <body>
 <div class="wrap">
     <header>
         <h1>Журнал полётов</h1>
-        <p class="sub">Всего полётов: {{len .Flights}}</p>
+        <p class="sub">Сводка по всем сохранённым полётам</p>
     </header>
+
+    <section class="cards">
+        <div class="card">
+            <span class="card-label">Всего полётов</span>
+            <span class="card-value">{{.AllCount}}</span>
+        </div>
+        <div class="card">
+            <span class="card-label">С аномалиями</span>
+            <span class="card-value">{{.AnomalyCount}}</span>
+        </div>
+        <div class="card">
+            <span class="card-label">Общий налёт</span>
+            <span class="card-value">{{.TotalTime}}</span>
+        </div>
+    </section>
+
+    <nav class="filters" aria-label="Фильтр полётов">
+        <a href="/" class="{{if eq .Filter "all"}}active{{end}}">Все полёты</a>
+        <a href="/?filter=anomalies" class="{{if eq .Filter "anomalies"}}active{{end}}">Только с аномалиями</a>
+        <a href="/?filter=clean" class="{{if eq .Filter "clean"}}active{{end}}">Только чистые</a>
+    </nav>
 
     {{if .Flights}}
     <table>
@@ -44,7 +68,7 @@
             <td class="num">{{num .MaxAltitude}} м</td>
             <td class="num">{{num .MaxSpeed}} м/с</td>
             <td class="num">{{num .AvgSpeed}} м/с</td>
-            <td class="num">{{num .MinVoltage}} В</td>
+            <td class="num">{{voltage .MinVoltage}}</td>
             <td>
                 {{if .Anomalies}}
                 <span class="badge badge-alert" title="{{.Anomalies}}">Аномалия!</span>
@@ -56,6 +80,11 @@
         {{end}}
         </tbody>
     </table>
+    {{else if .AllCount}}
+    <p class="empty">
+        По выбранному фильтру полётов нет.
+        <a href="/">Показать все полёты</a>.
+    </p>
     {{else}}
     <p class="empty">
         Полётов пока нет. Сохраните сводку командой

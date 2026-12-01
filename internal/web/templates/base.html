@@ -77,6 +77,18 @@
         font-variant-numeric: tabular-nums;
         font-weight: 600;
     }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+    .filters a {
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: #fff;
+        color: #52606d;
+        font-size: 13px;
+        text-decoration: none;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .filters a:hover { background: #eef2f5; }
+    .filters a.active { background: #2563eb; color: #fff; box-shadow: none; }
     .chart-card {
         margin-top: 24px;
         padding: 20px 20px 24px;

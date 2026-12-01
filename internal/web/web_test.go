@@ -84,7 +84,9 @@ func TestIndexRendersFlights(t *testing.T) {
 		"16.90",
 		"16.06",
 		"12.45",
-		"Всего полётов: 1",
+		"Всего полётов",
+		"С аномалиями",
+		"Общий налёт",
 		`data-href="/flight/1"`,
 		`href="/flight/1"`,
 		"Норма",
@@ -92,6 +94,125 @@ func TestIndexRendersFlights(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("в ответе нет %q", want)
 		}
+	}
+}
+
+func TestIndexDashboardAndFilters(t *testing.T) {
+	anomalous := testFlight()
+	anomalous.ID = 1
+	anomalous.FileName = "anomaly.csv"
+	anomalous.Duration = time.Hour
+	anomalous.Anomalies = "Просадка напряжения: 9.80 В ниже порога 10.5 В"
+
+	cleanOne := testFlight()
+	cleanOne.ID = 2
+	cleanOne.FileName = "clean_one.csv"
+	cleanOne.Duration = 30 * time.Minute
+
+	cleanTwo := testFlight()
+	cleanTwo.ID = 3
+	cleanTwo.FileName = "clean_two.csv"
+	cleanTwo.Duration = 30 * time.Minute
+
+	handler := newTestServer(t, fakeStore{flights: []storage.Flight{anomalous, cleanOne, cleanTwo}})
+
+	fetch := func(query string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: код ответа = %d", query, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	all := fetch("/")
+	if got := strings.Count(all, "data-href="); got != 3 {
+		t.Errorf("на главной %d полётов, хотели 3", got)
+	}
+	for _, want := range []string{
+		"Всего полётов",
+		"С аномалиями",
+		"Общий налёт",
+		"2 ч 0 мин",
+		`<span class="card-value">3</span>`,
+		`<span class="card-value">1</span>`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("в панели нет %q", want)
+		}
+	}
+
+	onlyAnomalies := fetch("/?filter=anomalies")
+	if got := strings.Count(onlyAnomalies, "data-href="); got != 1 {
+		t.Errorf("с аномалиями %d полётов, хотели 1", got)
+	}
+	if !strings.Contains(onlyAnomalies, "anomaly.csv") {
+		t.Error("нет аномального полёта в фильтре")
+	}
+	if strings.Contains(onlyAnomalies, "clean_one.csv") {
+		t.Error("чистый полёт попал в фильтр аномалий")
+	}
+	if !strings.Contains(onlyAnomalies, `class="active"`) {
+		t.Error("активный фильтр не подсвечен")
+	}
+
+	onlyClean := fetch("/?filter=clean")
+	if got := strings.Count(onlyClean, "data-href="); got != 2 {
+		t.Errorf("чистых %d полётов, хотели 2", got)
+	}
+	if strings.Contains(onlyClean, "anomaly.csv") {
+		t.Error("аномальный полёт попал в фильтр чистых")
+	}
+
+	if got := strings.Count(fetch("/?filter=unknown"), "data-href="); got != 3 {
+		t.Errorf("неизвестный фильтр дал %d полётов, хотели 3", got)
+	}
+}
+
+func TestIndexFilterEmpty(t *testing.T) {
+	handler := newTestServer(t, fakeStore{flights: []storage.Flight{testFlight()}})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?filter=anomalies", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код ответа = %d, хотели 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "По выбранному фильтру полётов нет") {
+		t.Error("нет сообщения о пустом результате фильтра")
+	}
+	if strings.Contains(body, "data-href=") {
+		t.Error("таблица не должна показываться при пустом фильтре")
+	}
+}
+
+func TestFormatTotalFlightTime(t *testing.T) {
+	tests := []struct {
+		duration time.Duration
+		want     string
+	}{
+		{0, "0 мин"},
+		{45 * time.Minute, "45 мин"},
+		{time.Hour, "1 ч 0 мин"},
+		{90 * time.Minute, "1 ч 30 мин"},
+		{2*time.Hour + 5*time.Minute, "2 ч 5 мин"},
+	}
+
+	for _, tc := range tests {
+		if got := formatTotalFlightTime(tc.duration); got != tc.want {
+			t.Errorf("formatTotalFlightTime(%v) = %q, хотели %q", tc.duration, got, tc.want)
+		}
+	}
+}
+
+func TestFormatVoltage(t *testing.T) {
+	if got := formatVoltage(0); got != "—" {
+		t.Errorf("formatVoltage(0) = %q, хотели прочерк", got)
+	}
+	if got := formatVoltage(12.345); got != "12.35 В" {
+		t.Errorf("formatVoltage(12.345) = %q", got)
 	}
 }
 

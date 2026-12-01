@@ -54,6 +54,7 @@ func NewServer(store FlightStore, logger *slog.Logger) (*Server, error) {
 			"date":     formatDate,
 			"duration": formatDuration,
 			"num":      formatFloat,
+			"voltage":  formatVoltage,
 		}).
 		ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
@@ -71,7 +72,17 @@ func (s *Server) Handler() http.Handler {
 	return s.withLogging(mux)
 }
 
-// handleIndex рисует главную страницу со списком всех полётов.
+// indexData — данные главной страницы с приборной панелью.
+type indexData struct {
+	Flights      []storage.Flight
+	AllCount     int
+	AnomalyCount int
+	TotalTime    string
+	Filter       string
+	Now          time.Time
+}
+
+// handleIndex рисует приборную панель со статистикой и списком полётов.
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -83,13 +94,75 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.render(w, "index.html", struct {
-		Flights []storage.Flight
-		Now     time.Time
-	}{
-		Flights: flights,
-		Now:     time.Now(),
+	filter := normalizeFilter(r.URL.Query().Get("filter"))
+
+	var (
+		anomalyCount int
+		totalTime    time.Duration
+		filtered     = make([]storage.Flight, 0, len(flights))
+	)
+	for _, flight := range flights {
+		totalTime += flight.Duration
+		if flight.Anomalies != "" {
+			anomalyCount++
+		}
+		if matchesFilter(flight, filter) {
+			filtered = append(filtered, flight)
+		}
+	}
+
+	s.render(w, "index.html", indexData{
+		Flights:      filtered,
+		AllCount:     len(flights),
+		AnomalyCount: anomalyCount,
+		TotalTime:    formatTotalFlightTime(totalTime),
+		Filter:       filter,
+		Now:          time.Now(),
 	})
+}
+
+// normalizeFilter приводит GET-параметр к известному фильтру.
+func normalizeFilter(raw string) string {
+	switch raw {
+	case "anomalies", "clean":
+		return raw
+	default:
+		return "all"
+	}
+}
+
+// matchesFilter проверяет, попадает ли полёт в выбранный фильтр.
+func matchesFilter(flight storage.Flight, filter string) bool {
+	switch filter {
+	case "anomalies":
+		return flight.Anomalies != ""
+	case "clean":
+		return flight.Anomalies == ""
+	default:
+		return true
+	}
+}
+
+// formatTotalFlightTime печатает суммарный налёт в часах и минутах.
+func formatTotalFlightTime(total time.Duration) string {
+	if total <= 0 {
+		return "0 мин"
+	}
+
+	hours := int(total / time.Hour)
+	minutes := int((total % time.Hour) / time.Minute)
+	if hours == 0 {
+		return fmt.Sprintf("%d мин", minutes)
+	}
+	return fmt.Sprintf("%d ч %d мин", hours, minutes)
+}
+
+// formatVoltage печатает напряжение, подставляя прочерк при отсутствии данных.
+func formatVoltage(v float64) string {
+	if v <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.2f В", v)
 }
 
 // handleFlight рисует карточку полёта с графиком высоты.

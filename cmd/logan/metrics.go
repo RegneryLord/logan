@@ -250,7 +250,7 @@ func printMetricsTable(cmd *cobra.Command, s metrics.Summary) {
 		{"Максимальная высота", fmt.Sprintf("%.2f м", s.MaxAltitude)},
 		{"Максимальная скорость", fmt.Sprintf("%.2f м/с", s.MaxSpeed)},
 		{"Средняя скорость", fmt.Sprintf("%.2f м/с", s.AvgSpeed)},
-		{"Минимальное напряжение", fmt.Sprintf("%.2f В", s.MinVoltage)},
+		{"Минимальное напряжение", formatVoltage(s.MinVoltage)},
 	}
 
 	keyW := utf8.RuneCountInString("МЕТРИКА")
@@ -278,4 +278,13 @@ func formatDuration(d time.Duration) string {
 		return d.Round(time.Second).String()
 	}
 	return fmt.Sprintf("%.3f с", d.Seconds())
+}
+
+// formatVoltage печатает напряжение, подставляя прочерк при отсутствии данных
+// (например, в ULog нет топика battery_status).
+func formatVoltage(v float64) string {
+	if v <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.2f В", v)
 }

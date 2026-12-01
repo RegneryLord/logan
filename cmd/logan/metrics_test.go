@@ -213,6 +213,45 @@ func TestRunBatchMetricsCommandSaves(t *testing.T) {
 	}
 }
 
+func TestMetricsShowsDashWithoutBattery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nobat.ulg")
+	if err := os.WriteFile(path, buildTestULogNoBattery(t), 0o600); err != nil {
+		t.Fatalf("запись ULog: %v", err)
+	}
+
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	if err := runMetrics(cmd, path, false, ""); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "Минимальное напряжение") || !strings.Contains(out, "—") {
+		t.Errorf("нет прочерка вместо напряжения:\n%s", out)
+	}
+	if strings.Contains(out, "0.00 В") {
+		t.Errorf("напряжение показано как 0.00 В:\n%s", out)
+	}
+}
+
+// buildTestULogNoBattery собирает лог без топика battery_status.
+func buildTestULogNoBattery(t *testing.T) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	buf.Write([]byte{'U', 'L', 'o', 'g', 0x01, 0x12, 0x35})
+	buf.WriteByte(1)
+	buf.Write(testU64(uint64(time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC).UnixMicro())))
+
+	addTestMessage(&buf, 'F', []byte("vehicle_local_position:uint64_t timestamp;float z;"))
+	addTestMessage(&buf, 'A', testCat([]byte{0x00}, testU16(9), []byte("vehicle_local_position")))
+	addTestMessage(&buf, 'D', testCat(testU16(9), testU64(1_000_000), testF32(-10)))
+
+	return buf.Bytes()
+}
+
 const lowVoltageCSV = `time,altitude,speed,voltage
 2024-05-01T10:00:00Z,10,5,9.8
 2024-05-01T10:00:01Z,11,6,9.9
